@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>MagicStudio Magic Eraser</title>
+
+<style>
+*{
+    box-sizing:border-box;
+}
+
+body{
+    margin:0;
+    padding:24px;
+    font-family:Arial,Helvetica,sans-serif;
+    background:#0f1117;
+    color:#fff;
+}
+
+.wrap{
+    max-width:1280px;
+    margin:auto;
+}
+
+h1{
+    margin:0 0 8px;
+}
+
+.small{
+    color:#9ca3af;
+    margin-bottom:20px;
+}
+
+.row{
+    display:flex;
+    gap:24px;
+    flex-wrap:wrap;
+}
+
+.panel{
+    flex:1;
+    min-width:340px;
+}
+
+input,button{
+    width:100%;
+    padding:11px;
+    margin:8px 0;
+    border:none;
+    border-radius:8px;
+    font-size:15px;
+}
+
+button{
+    cursor:pointer;
+    font-weight:bold;
+}
+
+button:hover{
+    opacity:.92;
+}
+
+.rangeWrap{
+    margin:10px 0 14px;
+}
+
+label{
+    display:block;
+    margin-bottom:8px;
+}
+
+#canvasWrap{
+    position:relative;
+    display:inline-block;
+    width:100%;
+    overflow:auto;
+    border:2px solid #2b2f36;
+    border-radius:8px;
+    background:#111;
+}
+
+canvas{
+    display:block;
+    max-width:100%;
+    cursor:none;
+}
+
+#brushPreview{
+    position:absolute;
+    border:2px solid #fff;
+    border-radius:50%;
+    transform:translate(-50%,-50%);
+    pointer-events:none;
+    display:none;
+    box-shadow:0 0 0 9999px rgba(255,255,255,0.02);
+}
+
+#result{
+    max-width:100%;
+    border:2px solid #2b2f36;
+    border-radius:8px;
+    display:block;
+    background:#111;
+}
+
+#log{
+    margin-top:12px;
+    min-height:220px;
+    white-space:pre-wrap;
+    overflow:auto;
+    background:#111827;
+    border-radius:8px;
+    padding:14px;
+    font-size:13px;
+    line-height:1.45;
+}
+
+.badge{
+    display:inline-block;
+    padding:4px 10px;
+    border-radius:999px;
+    background:#1f2937;
+    color:#d1d5db;
+    font-size:12px;
+    margin-bottom:12px;
+}
+
+.actions{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:10px;
+}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+<h1>MagicStudio Magic Eraser</h1>
+<div class="small">
+Upload image → paint unwanted area with circular mask → erase through your local Node proxy.
+</div>
+
+<div class="badge">Proxy URL: http://localhost:3000/erase</div>
+
+<div class="row">
+
+<!-- LEFT -->
+<div class="panel">
+
+<input type="file" id="fileInput" accept="image/*">
+
+<div class="rangeWrap">
+<label>
+Brush Size:
+<strong><span id="brushValue">30</span> px</strong>
+</label>
+<input type="range" id="brush" min="5" max="160" value="30">
+</div>
+
+<div class="actions">
+<button onclick="clearMask()">Clear Mask</button>
+<button onclick="runMagicErase()">Run Magic Eraser</button>
+</div>
+
+<br>
+
+<div id="canvasWrap">
+<canvas id="canvas"></canvas>
+<div id="brushPreview"></div>
+</div>
+
+</div>
+
+<!-- RIGHT -->
+<div class="panel">
+
+<h3>Result</h3>
+<img id="result">
+
+<h3>Logs</h3>
+<div id="log"></div>
+
+</div>
+
+</div>
+</div>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const fileInput = document.getElementById("fileInput");
+const brush = document.getElementById("brush");
+const brushValue = document.getElementById("brushValue");
+const brushPreview = document.getElementById("brushPreview");
+const result = document.getElementById("result");
+const logBox = document.getElementById("log");
+
+let drawing = false;
+let originalFile = null;
+let baseImage = new Image();
+
+/* ----------------------------------
+   Helpers
+---------------------------------- */
+
+function log(msg){
+    logBox.textContent += msg + "\n";
+    logBox.scrollTop = logBox.scrollHeight;
+}
+
+function clearLog(){
+    logBox.textContent = "";
+}
+
+function uuid(){
+    return crypto.randomUUID();
+}
+
+/* ----------------------------------
+   Persistent IDs
+---------------------------------- */
+
+function randomToken(length = 43){
+    const chars =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+    let out = "";
+
+    for(let i=0;i<length;i++){
+        out += chars[Math.floor(Math.random() * chars.length)];
+    }
+
+    return out;
+}
+
+function getClientId(){
+
+    let id = localStorage.getItem("magic_client_id");
+
+    if(!id){
+        id = randomToken(43);
+        localStorage.setItem("magic_client_id", id);
+    }
+
+    return id;
+}
+
+function getAnonymousId(){
+
+    let id = localStorage.getItem("magic_anon_id");
+
+    if(!id){
+        id = uuid();
+        localStorage.setItem("magic_anon_id", id);
+    }
+
+    return id;
+}
+
+/* ----------------------------------
+   Load Image
+---------------------------------- */
+
+fileInput.addEventListener("change", e=>{
+
+    originalFile = e.target.files[0];
+    if(!originalFile) return;
+
+    const reader = new FileReader();
+
+    reader.onload = ev=>{
+
+        baseImage.onload = ()=>{
+
+            canvas.width = baseImage.width;
+            canvas.height = baseImage.height;
+
+            redrawBase();
+
+            log("Loaded image: " + originalFile.name);
+            log("Size: " + canvas.width + " x " + canvas.height);
+        };
+
+        baseImage.src = ev.target.result;
+    };
+
+    reader.readAsDataURL(originalFile);
+});
+
+/* ----------------------------------
+   Brush UI
+---------------------------------- */
+
+brush.addEventListener("input", ()=>{
+    brushValue.textContent = brush.value;
+});
+
+canvas.addEventListener("mouseenter", ()=>{
+    brushPreview.style.display = "block";
+});
+
+canvas.addEventListener("mouseleave", ()=>{
+    brushPreview.style.display = "none";
+    drawing = false;
+});
+
+canvas.addEventListener("mousedown", ()=>{
+    drawing = true;
+});
+
+window.addEventListener("mouseup", ()=>{
+    drawing = false;
+});
+
+canvas.addEventListener("mousemove", e=>{
+    updateBrushPreview(e);
+    paint(e);
+});
+
+function updateBrushPreview(e){
+
+    const rect = canvas.getBoundingClientRect();
+    const radius = +brush.value;
+
+    brushPreview.style.width = (radius * 2) + "px";
+    brushPreview.style.height = (radius * 2) + "px";
+
+    brushPreview.style.left = (e.clientX - rect.left) + "px";
+    brushPreview.style.top = (e.clientY - rect.top) + "px";
+}
+
+function paint(e){
+
+    if(!drawing) return;
+
+    const rect = canvas.getBoundingClientRect();
+
+    const x =
+        (e.clientX - rect.left) * canvas.width / rect.width;
+
+    const y =
+        (e.clientY - rect.top) * canvas.height / rect.height;
+
+    const radius = +brush.value;
+
+    ctx.fillStyle = "rgba(255,0,0,.75)";
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+}
+
+/* ----------------------------------
+   Canvas Helpers
+---------------------------------- */
+
+function redrawBase(){
+
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(baseImage,0,0);
+}
+
+function clearMask(){
+
+    if(baseImage.src){
+        redrawBase();
+        log("Mask cleared.");
+    }
+}
+
+/* ----------------------------------
+   Create Mask PNG
+   black = keep
+   white = erase
+---------------------------------- */
+
+async function createMaskBlob(){
+
+    const maskCanvas = document.createElement("canvas");
+    maskCanvas.width = canvas.width;
+    maskCanvas.height = canvas.height;
+
+    const mctx = maskCanvas.getContext("2d");
+
+    mctx.fillStyle = "black";
+    mctx.fillRect(0,0,maskCanvas.width,maskCanvas.height);
+
+    const img = ctx.getImageData(0,0,canvas.width,canvas.height);
+    const data = img.data;
+
+    for(let i=0;i<data.length;i+=4){
+
+        const r = data[i];
+        const g = data[i+1];
+        const b = data[i+2];
+
+        if(r > 180 && g < 100 && b < 100){
+
+            const pixel = i / 4;
+            const x = pixel % canvas.width;
+            const y = Math.floor(pixel / canvas.width);
+
+            mctx.fillStyle = "white";
+            mctx.fillRect(x,y,1,1);
+        }
+    }
+
+    return await new Promise(resolve=>{
+        maskCanvas.toBlob(resolve,"image/png");
+    });
+}
+
+/* ----------------------------------
+   Main Run
+---------------------------------- */
+
+async function runMagicErase(){
+
+    try{
+
+        clearLog();
+
+        if(!originalFile){
+            alert("Upload an image first.");
+            return;
+        }
+
+        log("Generating mask...");
+        const maskBlob = await createMaskBlob();
+
+        const fd = new FormData();
+
+        fd.append("image_file", originalFile, originalFile.name);
+        fd.append("mask_file", maskBlob, "mask.png");
+
+        fd.append("image_key", uuid());
+        fd.append("anonymous_user_id", getAnonymousId());
+        fd.append("client_id", getClientId());
+
+        log("Sending request to local proxy...");
+        log("client_id: " + getClientId());
+        log("anonymous_user_id: " + getAnonymousId());
+
+        const res = await fetch(
+            "http://localhost:3000/erase",
+            {
+                method:"POST",
+                body:fd
+            }
+        );
+
+        const json = await res.json();
+
+        log("Response received.");
+        log(JSON.stringify(json,null,2));
+
+        if(
+            json.results &&
+            json.results[0] &&
+            json.results[0].image
+        ){
+            result.src = json.results[0].image;
+            log("Output image loaded.");
+        }else{
+            log("No image returned.");
+        }
+
+    }catch(err){
+
+        console.error(err);
+        log("ERROR:");
+        log(String(err));
+        alert("Request failed. See logs.");
+    }
+}
+</script>
+
+</body>
+</html>
